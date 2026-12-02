@@ -1,7 +1,7 @@
 {
   "py/object": "pros.conductor.project.Project",
   "py/state": {
-    "project_name": "compproj1",
+    "project_name": "PIDBrady",
     "target": "v5",
     "templates": {
       "LemLib": {
@@ -351,8 +351,9 @@
       }
     },
     "upload_options": {
-      "description": "Greatest program of all time",
-      "icon": "pros"
+      "description": "HIIIII",
+      "icon": "pros",
+      "slot": 3
     },
     "use_early_access": false
   }

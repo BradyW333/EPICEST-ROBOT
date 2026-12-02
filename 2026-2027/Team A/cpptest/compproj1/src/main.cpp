@@ -1,181 +1,5 @@
 #include "main.h"
-#include "lemlib/api.hpp" // IWYU pragma: keep
-#include "lemlib/chassis/trackingWheel.hpp"
-#include "lemlib/pose.hpp"
-#include "pros/llemu.hpp"
-#include "pros/misc.h"
-#include "pros/misc.hpp"
-#include "pros/motors.h"
-#include <string>
-#include <algorithm>
-#include <cmath>
 
-//vars
-bool pid_cal_driving = false;
-bool pid_cal_lat = true; //true lat ang false
-
-//drivetrain motor groups
-pros::Motor front_left_motor(12, pros::E_MOTOR_GEAR_BLUE); 
-pros::Motor back_left_motor(11, pros::E_MOTOR_GEAR_BLUE); 
-
-pros::Motor front_right_motor(-19, pros::E_MOTOR_GEAR_BLUE); 
-pros::Motor back_right_motor(-20, pros::E_MOTOR_GEAR_BLUE); 
-
-pros::MotorGroup left_motors({front_left_motor, back_left_motor}); // left motors on ports 1 (Front reversed), 2 (5.5W forwards), and 3 (Back reversed)
-pros::MotorGroup right_motors({front_right_motor, back_right_motor}); // right motors on ports 4 (forwards), 5 (5.5W reversed), and 6 (Back forwards)
-
-//Cascade motor group
-pros::Motor left_cascade_motor(-2, pros::E_MOTOR_GEAR_BLUE); 
-pros::Motor right_cascade_motor(10, pros::E_MOTOR_GEAR_BLUE); 
-pros::MotorGroup cascade_motors({left_cascade_motor, right_cascade_motor});
-
-//intake and banshee claw
-pros::Motor intake_motor(3,pros::E_MOTOR_GEAR_BLUE);
-
-pros::Motor banshee_lift(1,pros::E_MOTOR_GEAR_BLUE); //5.5v
-
-pros::Motor banshee_claw(4,pros::E_MOTOR_GEAR_BLUE); //5.5v
-
-//controller
-pros::Controller controller(pros::E_CONTROLLER_MASTER);
-
-//drivetrain settings
-lemlib::Drivetrain drivetrain(&left_motors, // left motor group
-                              &right_motors, // right motor group
-                              12, // 12 inch track width
-                              lemlib::Omniwheel::OLD_325_HALF, // using old 3.25" omnis
-                              450, // drivetrain rpm is 450
-                              2 // horizontal drift is 2 (for now)
-);//wheelbase is 12"
-
-//imu port on port 20
-pros::Imu imu(5);
-
-//old encoder code
-//optical shaft encoder odoms (add comma true if reverse)
-//pros::adi::Encoder vertical_encoder('A', 'B', true);//create an optical shaft encoder connected to ports 'A' and 'B'
-//pros::adi::Encoder horizontal_encoder('C', 'D');//create an optical shaft encoder connected to ports 'C' and 'D'
-
-pros::Rotation vertical_sensor(18);
-
-//pros::Distance vertical_distance(1);
-//pros::Distance horizontal_distance(1);
-//test for reversal
-/**
-void initialize() {
-    pros::lcd::initialize(); // initialize brain screen
-    while (true) { // infinite loop
-        pros::lcd::print(1, "Rotation Sensor: %i", vertical_sensor.get_position());
-        // print measurements from the rotation sensor
-        pros::lcd::print(2, "Rotation Sensor: %i", horizontal_sensor.get_position());
-        pros::delay(10); // delay to save resources. DO NOT REMOVE
-    }
-}*/
-
-
-
-//vertical tracking wheel
-lemlib::TrackingWheel vertical_tracking_wheel(&vertical_sensor, lemlib::Omniwheel::NEW_2, -0.75); 
-
-//odom settings
-lemlib::OdomSensors sensors(&vertical_tracking_wheel, // vertical tracking wheel 1, set to null
-                            nullptr, // vertical tracking wheel 2, set to nullptr as we are using IMEs
-                            nullptr, // horizontal tracking wheel 1, set to nullptr as we don't have a second one
-                            nullptr, // horizontal tracking wheel 2, set to nullptr as we don't have a second one
-                            &imu // inertial sensor 
-);
-
-// lateral PID controller
-lemlib::ControllerSettings lateral_controller(10, // proportional gain (kP)
-                                              0, // integral gain (kI)
-                                              6, // derivative gain (kD)
-                                              0, // anti windup
-                                              0, // small error range, in inches
-                                              0, // small error range timeout, in milliseconds
-                                              0, // large error range, in inches
-                                              0, // large error range timeout, in milliseconds
-                                              0 // maximum acceleration (slew)
-);
-
-// angular PID controller
-lemlib::ControllerSettings angular_controller(10, // proportional gain (kP)
-                                              0, // integral gain (kI)
-                                              3, // derivative gain (kD)
-                                              0, // anti windup
-                                              0, // small error range, in degrees
-                                              0, // small error range timeout, in milliseconds
-                                              0, // large error range, in degrees
-                                              0, // large error range timeout, in milliseconds
-                                              0 // maximum acceleration (slew)
-);
-
-//inputcurve for throttle input
-lemlib::ExpoDriveCurve throttle_curve(3, // joystick deadband out of 127
-                                     10, // minimum output where drivetrain will move out of 127
-                                     1.019 // expo curve gain
-);
-
-// input curve for steer input during driver control
-lemlib::ExpoDriveCurve steer_curve(3, // joystick deadband out of 127
-                                  10, // minimum output where drivetrain will move out of 127
-                                  1.019 // expo curve gain
-);
-
-//create chassis
-lemlib::Chassis chassis(drivetrain, // drivetrain settings
-                        lateral_controller, // lateral PID settings
-                        angular_controller, // angular PID settings
-                        sensors, // odometry sensors
-                        &throttle_curve,
-                        &steer_curve
-);
-//funcs
-void overtemp() {
-    pros::Task temp_task([]() {
-        struct NamedMotor { const char* name; pros::Motor* motor; };
-        NamedMotor motors[] = {
-            {"FL Drive", &front_left_motor},
-            {"BL Drive", &back_left_motor},
-            {"FR Drive", &front_right_motor},
-            {"BR Drive", &back_right_motor},
-            {"L Cascade", &left_cascade_motor},
-            {"R Cascade", &right_cascade_motor},
-            {"Intake", &intake_motor},
-            {"Ban Lift", &banshee_lift},
-            {"Ban Claw", &banshee_claw},
-        };
-        const double limit = 55;
-        size_t shown = 0;
-        bool was_hot = false;
-        uint32_t last_rumble = 0;
-
-        while (true) {
-            std::vector<std::pair<const char*, double>> hot;
-            for (auto& m : motors) {
-                const double t = m.motor->get_temperature();
-                if (std::isfinite(t) && (t >= limit || m.motor->is_over_temp())) {
-                    hot.push_back({m.name, t});
-                }
-            }
-
-            if (!hot.empty()) {
-                shown = (shown + 1) % hot.size();
-                controller.print(2, 0, "HOT %s %.0fC      ", hot[shown].first, hot[shown].second);
-                was_hot = true;
-                if (pros::millis() - last_rumble >= 3000) {
-                    pros::delay(60);
-                    controller.rumble("- -");
-                    last_rumble = pros::millis();
-                }
-            } else if (was_hot) {
-                controller.clear_line(2);
-                was_hot = false;
-            }
-
-            pros::delay(1000);
-        }
-    });
-}
 /**
  * A callback function for LLEMU's center button.
  *
@@ -198,33 +22,12 @@ void on_center_button() {
  * All other competition modes are blocked by initialize; it is recommended
  * to keep execution time for this mode under a few seconds.
  */
-
-
 void initialize() {
-    pros::lcd::initialize();
-    chassis.calibrate();
-    //overtemp();
-    // pros::Task screen_task([]() {
-    //     while (true) {
-    //         const lemlib::Pose pose = chassis.getPose();
-    //         const double target = 90.0;
+	pros::lcd::initialize();
+	pros::lcd::set_text(1, "Hello PROS User!");
 
-    //         // Wrap error into approximately -180 to +180 degrees
-    //         double error = target - pose.theta;
-    //         while (error > 180) error -= 360;
-    //         while (error < -180) error += 360;
-
-    //         pros::lcd::print(0, "X: %.2f", pose.x);
-    //         pros::lcd::print(1, "Y: %.2f", pose.y);
-    //         pros::lcd::print(2, "Theta: %.2f", pose.theta);
-    //         pros::lcd::print(3, "Error: %.2f", error);
-
-    //         pros::delay(50);
-    //     }
-    // });
-
+	pros::lcd::register_btn1_cb(on_center_button);
 }
-
 
 /**
  * Runs while the robot is in the disabled state of Field Management System or
@@ -255,14 +58,7 @@ void competition_initialize() {}
  * will be stopped. Re-enabling the robot will restart the task, not re-start it
  * from where it left off.
  */
-void autonomous() {
-	//tune angular controller
-    // set position to x:0, y:0, heading:0
-    // turn to face heading 90 with a very long timeout
-
-
-	
-}
+void autonomous() {}
 
 /**
  * Runs the operator control code. This function will be started in its own task
@@ -277,66 +73,22 @@ void autonomous() {
  * operator control task will be stopped. Re-enabling the robot will restart the
  * task, not resume it from where it left off.
  */
-
-
-void pidcal() {
-    while(true){
-        if(controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_R1)){
-            chassis.setPose(0,0,0);
-            chassis.moveToPose(0, 10, 0,40000);
-        }
-    }
-}
-
-
 void opcontrol() {
-    // loop forever
-    // bool intakeon = false;
-    // bool intakereverse = false;
-    
-    // while (true) {
-    //     // get left y and right x positions
+	pros::Controller master(pros::E_CONTROLLER_MASTER);
+	pros::MotorGroup left_mg({1, -2, 3});    // Creates a motor group with forwards ports 1 & 3 and reversed port 2
+	pros::MotorGroup right_mg({-4, 5, -6});  // Creates a motor group with forwards port 5 and reversed ports 4 & 6
 
-    //     int left2 = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L2);
-    //     int left1 = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L1);
-    //     int right2 = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
-    //     int right1 = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
-    //     // move the robot
-    //     int forward = controller.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_Y);
 
-    //     int turn = controller.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_X);
+	while (true) {
+		pros::lcd::print(0, "%d %d %d", (pros::lcd::read_buttons() & LCD_BTN_LEFT) >> 2,
+		                 (pros::lcd::read_buttons() & LCD_BTN_CENTER) >> 1,
+		                 (pros::lcd::read_buttons() & LCD_BTN_RIGHT) >> 0);  // Prints status of the emulated screen LCDs
 
-    //     int left = forward - turn;
-    //     int right = forward + turn;
-
-    //     left_motors.move(left);
-    //     right_motors.move(right);
-
-           
-    //     //cascade
-    //     if (left1 == 1 && left2 == 0) {
-    //         cascade_motors.set_brake_modes(pros::E_MOTOR_BRAKE_HOLD);
-    //         cascade_motors.move(75);
-    //     } else if (left2 == 1 && left1 == 0) {
-    //         cascade_motors.set_brake_modes(pros::E_MOTOR_BRAKE_COAST);
-    //         cascade_motors.brake();
-    //     } else {
-    //         cascade_motors.set_brake_modes(pros::E_MOTOR_BRAKE_HOLD);
-    //         cascade_motors.move(0);
-    //     }
-
-    //     //intake
-    //     if(controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_R2)){
-    //         intakeon = !intakeon;
-    //     }
-
-    //     intakereverse = right1 == 1;
-
-    //     intake_motor.move(intakereverse ? -100 : (intakeon ? 100 : 0));
-    //     // delay to save resources
-    //     pros::delay(25);
-    // }
-    pidcal();
+		// Arcade control scheme
+		int dir = master.get_analog(ANALOG_LEFT_Y);    // Gets amount forward/backward from left joystick
+		int turn = master.get_analog(ANALOG_RIGHT_X);  // Gets the turn left/right from right joystick
+		left_mg.move(dir - turn);                      // Sets left motor voltage
+		right_mg.move(dir + turn);                     // Sets right motor voltage
+		pros::delay(20);                               // Run for 20 ms then update
+	}
 }
-
-//pid calibration func 
