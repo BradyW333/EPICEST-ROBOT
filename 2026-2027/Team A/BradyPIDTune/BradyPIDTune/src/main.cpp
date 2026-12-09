@@ -6,7 +6,7 @@
 #include "pros/misc.hpp"
 #include "pros/motors.hpp"
 #include <string>
-#include <algorithm>
+//#include <algorithm>
 #include <cmath>
 
 
@@ -82,9 +82,9 @@ lemlib::OdomSensors sensors(&vertical_tracking_wheel, // vertical tracking wheel
 );
 
 // lateral PID controller
-lemlib::ControllerSettings lateral_controller(10, // proportional gain (kP)
+lemlib::ControllerSettings lateral_controller(0, // proportional gain (kP)
                                               0, // integral gain (kI)
-                                              3, // derivative gain (kD)
+                                              0, // derivative gain (kD)
                                               0, // anti windup
                                               0, // small error range, in inches
                                               0, // small error range timeout, in milliseconds
@@ -94,9 +94,9 @@ lemlib::ControllerSettings lateral_controller(10, // proportional gain (kP)
 );
 
 // angular PID controller
-lemlib::ControllerSettings angular_controller(10, // proportional gain (kP)
+lemlib::ControllerSettings angular_controller(5, // proportional gain (kP)
                                               0, // integral gain (kI)
-                                              3, // derivative gain (kD)
+                                              60, // derivative gain (kD)
                                               0, // anti windup
                                               0, // small error range, in degrees
                                               0, // small error range timeout, in milliseconds
@@ -238,9 +238,9 @@ void competition_initialize() {}
 void autonomous() {
 	//tune angular controller
     // set position to x:0, y:0, heading:0
-    chassis.setPose(0, 0, 0);
+    //chassis.setPose(0, 0, 0);
     // turn to face heading 90 with a very long timeout
-    chassis.turnToHeading(90, 100000);
+    //chassis.turnToHeading(90, 100000);
 
 	
 }
@@ -261,134 +261,13 @@ void autonomous() {
 
 
 //pid calibration func 
-void pidcal(){
-    bool pid_cal_lat = false;
-    bool pid_cal_ang = false;
-    bool pid_cal_k = true;
-    double angkP = 2;
-    double angkD = 10;
-    double latkP = 2;
-    double latkD = 10;
 
-    const double lat_dist = 24;
-    const double ang_dist = 90;
-
-    bool calibrateMode = false;
-    bool currentlyCalibrating = false;
-    int leg = 0;
-    uint32_t last_print = 0;
-    uint32_t leg_start = 0;
-    uint32_t settled_since = 0;
-    lemlib::Pose start(0, 0, 0);
-    //double lat_prev = 0;
-    //double ang_prev = 0;
-    lemlib::Pose overshoot(0,0,0);
-    double out_settle = 0;
-    double back_settle = 0;
-    double last_overshoot = 0;
-
-    //Wraps angles to -180 to 180 degrees
-    auto wrap = [](double theta) {
-        while (theta > 180) theta -= 360;
-        while (theta < -180) theta += 360;
-        return theta;
-    };
-    //Clamps values to -127 to 127 for motor output
-    auto clamp127 = [](double v) { return std::clamp(v, -127.0, 127.0); };
-
-    while (true) {
-        const lemlib::Pose pose = chassis.getPose();
-        const uint32_t now = pros::millis();
-        //Intiate calibration mode
-        if(controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_R2)){
-            calibrateMode = !calibrateMode;
-            controller.rumble(".");
-        }
-        //Lateral calibration
-        if (controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_LEFT) && calibrateMode) {
-            pid_cal_lat = !pid_cal_lat;
-        }
-        //Angular calibration
-        if (controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_RIGHT) && calibrateMode) {
-            pid_cal_ang = !pid_cal_ang;
-        }
-        //kP or kD calibration
-        if (controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_A) && calibrateMode) {
-            pid_cal_k = !pid_cal_k;
-        }
-        //Adjust kp or KD values
-        if ((controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_UP) ||
-            controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_DOWN)) && calibrateMode) {
-            const double dir = controller.get_digital(pros::E_CONTROLLER_DIGITAL_UP) ? 1 : -1;
-            double& gain = (pid_cal_lat ? (pid_cal_k ? latkP : latkD) : (pid_cal_k ? angkP : angkD));
-            gain = std::max(0.0, gain + dir * 0.5);
-        }
-        //Start calibration
-        if (controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_R1) && calibrateMode && !currentlyCalibrating) {
-            currentlyCalibrating = true;
-            start = pose;
-            //lat_prev_ = pid_cal_k ? latkP : latkD;
-            //ang_prev = pid_cal_k ? angkP : angkD;
-        }
-
-        
-        //Robot is currently calibrating
-        if(currentlyCalibrating){
-            if(pid_cal_lat){
-                lateral_controller.kP = latkP;
-                lateral_controller.kD = latkD;
-                chassis.moveToPoint(start.x + lat_dist, start.y, 10000);
-            } 
-            else if(pid_cal_ang){
-                angular_controller.kP = angkP;
-                angular_controller.kD = angkD;
-                chassis.turnToHeading(start.theta + ang_dist, 10000);
-            }
-            overshoot.x = pose.x - start.x;
-            overshoot.y = pose.y - start.y;
-            overshoot.theta = wrap(pose.theta - start.theta);   
-            pros::delay(10); 
-
-            currentlyCalibrating = false;
-        }
-        //Stop calibration completely
-        if (controller.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_B) && calibrateMode && !currentlyCalibrating) {
-            calibrateMode = false;
-            chassis.arcade(0, 0, true);
-        }
-        //Print values to the brain screen
-        /*
-        pros::lcd::print(0, "X: %.2f  Y: %.2f", pose.x, pose.y);
-        pros::lcd::print(1, "Theta: %.2f", pose.theta);
-        pros::lcd::print(2, "Mode: %s %s", pid_cal_lat ? "LAT 24in out+back" : "ANG 90deg out+back",
-                         calibrateMode ? (leg == 0 ? "(out)" : "(back)") : "");
-        //pros::lcd::print(3, "Error: %.2f", pid_cal_lat ? lat_err : ang_err);
-        pros::lcd::print(4, "Lat kP %.2f kD %.2f", latkP, latkD);
-        pros::lcd::print(5, "Ang kP %.2f kD %.2f", angkP, angkD);
-        pros::lcd::print(6, "Out %s  Back %s",
-                         out_settle < 0 ? "TIMEOUT" : std::to_string((int)out_settle).c_str(),
-                         back_settle < 0 ? "TIMEOUT" : std::to_string((int)back_settle).c_str());
-        pros::lcd::print(7, "Overshoot %.2f", last_overshoot);
-        */
-        //Print values to the controller screen
-        if (calibrateMode && now - last_print >= 60) {
-            controller.print(2, 0, "%s %s: %.2f",
-                             pid_cal_lat ? "Lat" : "Ang",
-                             pid_cal_k ? "kP" : "kD",
-                             pid_cal_lat ? (pid_cal_k ? latkP : latkD) : (pid_cal_k ? angkP : angkD));
-            controller.print(0,0, "Overshoot.x: %.2f", overshoot.x);
-            controller.print(1,0, "Overshoot.theta: %.2f", overshoot.theta);
-            last_print = now;
-        }
-        //DO NOT DELETE
-        pros::delay(10);
-
-    }
-}
 
 void opcontrol() {
 
-    pidcal();   
-    
+    chassis.setPose(0,0,0);
+    chassis.turnToHeading(180, 100000);    
+    controller.print(0, 0, "%.2f", "Done");
+
 }
 
